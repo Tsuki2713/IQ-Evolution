@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IQ Evolution</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101522;color:#f3f5fa;font-family:system-ui,sans-serif}
+main{width:min(760px,94%);margin:35px auto;background:#1b2435;padding:28px;border-radius:18px;min-height:420px}
+h1{text-align:center;letter-spacing:2px}
+.sub{text-align:center;color:#aebbd0}
+button{background:#6487ff;color:white;border:0;padding:13px 20px;border-radius:10px;font-size:16px;cursor:pointer;margin:5px}
+button:disabled{opacity:.4;cursor:not-allowed}
+.primary{display:block;width:100%;margin:25px 0 0}
+.choice{display:block;width:100%;text-align:left;background:#2b3850;margin:10px 0}
+.choice.selected{background:#526fc7;outline:2px solid #9ab0ff}
+#progress{height:8px;background:#354158;border-radius:9px;overflow:hidden;margin:15px 0}
+#bar{height:100%;width:0;background:#7695ff;transition:width .2s}
+#question{font-size:20px;line-height:1.6;margin:22px 0}
+#stage{background:#253148;border-radius:14px;padding:20px;text-align:center;margin:18px 0}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;max-width:350px;margin:15px auto}
+.cell{aspect-ratio:1;background:#3a4964;border-radius:8px;padding:0;margin:0}
+.cell.on{background:#f6c85f}
+.cell.selected{background:#6d91ff;outline:2px solid white}
+.symbols{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin:15px 0}
+.symbol{font-size:28px;min-width:48px;padding:10px;background:#3a4964;border-radius:9px}
+.small{font-size:13px;color:#aebbd0}
+.hidden{display:none!important}
+.result{background:#253148;padding:17px;border-radius:12px;margin:12px 0}
+.big{font-size:38px;font-weight:bold;text-align:center}
+.domain{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #45516a;padding:12px 0}
+#message{color:#ffd479;text-align:center;min-height:25px}
+</style>
+</head>
+<body>
+<main>
+<section id="home">
+<h1>IQ EVOLUTION</h1>
+<p class="sub">知能を、みんなで測る。</p>
+<p>あなたの思考力を測定しよう。</p>
+<p>6つの分野・全30問のテストです。</p>
+<p class="small">記憶力問題では、最初に覚える時間があり、その後に回答します。途中でページを閉じると結果を送信できません。</p>
+<button class="primary" onclick="startTest()">テストを開始する</button>
+<div id="message"></div>
+</section>
+
+<section id="test" class="hidden">
+<div class="small" id="counter">1 / 30</div>
+<div id="progress"><div id="bar"></div></div>
+<div class="small" id="domain"></div>
+<div id="question"></div>
+<div id="stage"></div>
+<div id="controls"></div>
+<div id="message"></div>
+</section>
+
+<section id="result" class="hidden">
+<h1>RESULT</h1>
+<p class="sub">あなたの測定結果</p>
+<div class="result">
+<div class="small" style="text-align:center">総合得点</div>
+<div class="big" id="total"></div>
+<div style="text-align:center" id="overallPercentile"></div>
+</div>
+<div id="domainsResult"></div>
+<p class="small" id="sample"></p>
+<p class="small">この結果は本サービス独自のテストによる参考値です。正式なIQ検査・医学的評価ではありません。</p>
+<button class="primary" onclick="location.reload()">終了する</button>
+</section>
+</main>
+
+<script>
+const API_URL = "https://script.google.com/macros/s/AKfycbz-hZsiGCJMpSckiZrvfgEbB_ljISoRKYngf3Y2VX7kaYLGuKOM0G5AxyjIZO4QDUWV/exec";
+
+let questions=[];
+let sessionId="";
+let token="";
+let index=0;
+let answers=[];
+let selected=[];
+let memoryTimer=null;
+let phase="";
+
+function show(id){
+  ["home","test","result"].forEach(x=>document.getElementById(x).classList.add("hidden"));
+  document.getElementById(id).classList.remove("hidden");
+}
+function msg(t){document.getElementById("message").textContent=t||"";}
+
+function jsonp(url){
+  return new Promise((resolve,reject)=>{
+    const callback="iqe_"+Date.now()+"_"+Math.floor(Math.random()*100000);
+    const script=document.createElement("script");
+    const timer=setTimeout(()=>{cleanup();reject(new Error("通信がタイムアウトしました"));},20000);
+    function cleanup(){clearTimeout(timer);delete window[callback];script.remove();}
+    window[callback]=(data)=>{cleanup();resolve(data);};
+    script.src=url+(url.includes("?")?"&":"?")+"callback="+callback;
+    script.onerror=()=>{cleanup();reject(new Error("GASに接続できません。URLを確認してください。"));};
+    document.body.appendChild(script);
+  });
+}
+
+function makeToken(){
+  let t=localStorage.getItem("iqe_token");
+  if(!t){
+    t=crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random();
+    localStorage.setItem("iqe_token",t);
+  }
+  return t;
+}
+
+async function startTest(){
+  if(!API_URL.startsWith("https://script.google.com/")){
+    msg("HTML内のAPI_URLにGASのURLを設定してください。");
+    return;
+  }
+  msg("問題を準備しています...");
+  try{
+    token=makeToken();
+    const data=await jsonp(API_URL+"?action=start&token="+encodeURIComponent(token));
+    if(!data.ok) throw new Error(data.error||"開始できませんでした");
+    questions=data.questions;
+    sessionId=data.sessionId;
+    answers=[];
+    index=0;
+    show("test");
+    renderQuestion();
+  }catch(e){msg(e.message);}
+}
+
+function renderQuestion(){
+  clearTimeout(memoryTimer);
+  selected=[];
+  const q=questions[index];
+  document.getElementById("counter").textContent=(index+1)+" / "+questions.length;
+  document.getElementById("bar").style.width=((index)/questions.length*100)+"%";
+  document.getElementById("domain").textContent=q.domain;
+  document.getElementById("question").textContent=q.text;
+  document.getElementById("stage").innerHTML="";
+  document.getElementById("controls").innerHTML="";
+  msg("");
+
+  if(q.type==="mcq") renderMCQ(q);
+  else renderMemory(q);
+}
+
+function renderMCQ(q){
+  const area=document.getElementById("stage");
+  area.innerHTML="<div class='small'>選択肢から1つ選んでください</div>";
+  q.choices.forEach((choice,i)=>{
+    const b=document.createElement("button");
+    b.className="choice";
+    b.textContent=choice;
+    b.onclick=()=>{
+      selected=[i];
+      [...area.querySelectorAll("button")].forEach(x=>x.classList.remove("selected"));
+      b.classList.add("selected");
+      nextButton();
+    };
+    area.appendChild(b);
+  });
+}
+
+function renderMemory(q){
+  phase="show";
+  const stage=document.getElementById("stage");
+  const controls=document.getElementById("controls");
+  controls.innerHTML="<div class='small'>表示された内容を覚えてください。時間が来ると自動で隠れます。</div>";
+
+  if(q.memory.type==="sequence"||q.memory.type==="reverse"){
+    stage.innerHTML="<div class='small'>記号の順番を覚えてください</div><div class='symbols'>"+
+      q.memory.items.map(x=>`<span class="symbol">${x}</span>`).join("")+"</div>";
+  }
+  if(q.memory.type==="position"){
+    stage.innerHTML="<div class='small'>光っているマスの位置を覚えてください</div>"+gridHTML(q.memory.cells,[]);
+  }
+  if(q.memory.type==="info"){
+    stage.innerHTML="<div class='small'>物とその特徴を覚えてください</div><div class='symbols'>"+
+      q.memory.items.map(x=>`<span class="symbol">${x.icon}<br><span style="font-size:13px">${x.label}</span></span>`).join("")+"</div>";
+  }
+  if(q.memory.type==="change"){
+    stage.innerHTML="<div class='small'>最初の図を覚えてください</div>"+sceneHTML(q.memory.before);
+  }
+  memoryTimer=setTimeout(()=>memoryPhaseTwo(q),q.memory.duration||4500);
+}
+
+function memoryPhaseTwo(q){
+  const stage=document.getElementById("stage");
+  const controls=document.getElementById("controls");
+  phase="answer";
+  stage.innerHTML="<div class='small'>覚える時間は終了しました</div>";
+  controls.innerHTML="";
+  if(q.memory.type==="sequence"||q.memory.type==="reverse"){
+    const reverse=q.memory.type==="reverse";
+    stage.innerHTML="<p>"+(reverse?"逆の順番":"同じ順番")+"になるように、下の記号を順番に押してください。</p><div id='built' class='symbols'></div><div id='symbolChoices' class='symbols'></div>";
+    const available=[...q.memory.options];
+    available.forEach((x,i)=>{
+      const b=document.createElement("button");
+      b.className="symbol";
+      b.textContent=x;
+      b.onclick=()=>{
+        if(selected.length>=q.memory.items.length)return;
+        selected.push(x);
+        document.getElementById("built").textContent=selected.join("  ");
+        b.disabled=true;
+        if(selected.length===q.memory.items.length) nextButton();
+      };
+      document.getElementById("symbolChoices").appendChild(b);
+    });
+    const undo=document.createElement("button");
+    undo.textContent="1つ戻す";
+    undo.onclick=()=>{
+      if(selected.length){
+        const removed=selected.pop();
+        document.getElementById("built").textContent=selected.join("  ");
+        const buttons=[...document.getElementById("symbolChoices").children];
+        const b=buttons.find(x=>x.textContent===removed&&x.disabled);
+        if(b)b.disabled=false;
+      }
+    };
+    controls.appendChild(undo);
+  }
+  if(q.memory.type==="position"){
+    stage.innerHTML="<p>さっき光っていたマスをすべて選んでください。</p>"+gridHTML([],[]);
+    const cells=stage.querySelectorAll(".cell");
+    cells.forEach((b,i)=>b.onclick=()=>{
+      b.classList.toggle("selected");
+      if(selected.includes(i))selected=selected.filter(x=>x!==i);
+      else selected.push(i);
+      if(selected.length===q.memory.cells.length) nextButton();
+    });
+  }
+  if(q.memory.type==="info"){
+    stage.innerHTML="<p>"+q.memory.question+"</p>";
+    q.memory.choices.forEach((x,i)=>{
+      const b=document.createElement("button");
+      b.className="choice";
+      b.textContent=x;
+      b.onclick=()=>{
+        selected=[i];
+        [...stage.querySelectorAll("button")].forEach(y=>y.classList.remove("selected"));
+        b.classList.add("selected");
+        nextButton();
+      };
+      stage.appendChild(b);
+    });
+  }
+  if(q.memory.type==="change"){
+    stage.innerHTML="<p>次の図で、最初と変わったものはどれですか？</p>"+sceneHTML(q.memory.after);
+    q.memory.choices.forEach((x,i)=>{
+      const b=document.createElement("button");
+      b.className="choice";
+      b.textContent=x;
+      b.onclick=()=>{
+        selected=[i];
+        [...stage.querySelectorAll("button")].forEach(y=>y.classList.remove("selected"));
+        b.classList.add("selected");
+        nextButton();
+      };
+      stage.appendChild(b);
+    });
+  }
+}
+
+function gridHTML(on,chosen){
+  let html="<div class='grid'>";
+  for(let i=0;i<25;i++){
+    html+=`<button class="cell ${on.includes(i)?"on":""} ${chosen.includes(i)?"selected":""}" data-i="${i}"></button>`;
+  }
+  return html+"</div>";
+}
+function sceneHTML(items){
+  return "<div class='symbols'>"+items.map(x=>`<span class="symbol">${x.icon}<br><span style="font-size:13px">${x.label}</span></span>`).join("")+"</div>";
+}
+
+function nextButton(){
+  const controls=document.getElementById("controls");
+  if(document.getElementById("nextBtn"))return;
+  const b=document.createElement("button");
+  b.id="nextBtn";
+  b.className="primary";
+  b.textContent=index===questions.length-1?"回答を送信する":"次の問題へ";
+  b.onclick=saveAndNext;
+  controls.appendChild(b);
+}
+
+function saveAndNext(){
+  const q=questions[index];
+  if(selected.length===0){msg("回答を選んでください。");return;}
+  let answer;
+  if(q.type==="mcq")answer=selected[0];
+  else if(q.memory.type==="position")answer=[...selected].sort((a,b)=>a-b);
+  else if(q.memory.type==="sequence"||q.memory.type==="reverse")answer=[...selected];
+  else answer=selected[0];
+  answers.push({id:q.id,answer});
+  index++;
+  if(index<questions.length)renderQuestion();
+  else submitAnswers();
+}
+
+function submitAnswers(){
+  clearTimeout(memoryTimer);
+  show("test");
+  document.getElementById("counter").textContent="採点中";
+  document.getElementById("question").textContent="回答を採点しています...";
+  document.getElementById("stage").innerHTML="";
+  document.getElementById("controls").innerHTML="";
+  msg("結果を計算しています。少し待ってください。");
+
+  const form=document.createElement("form");
+  form.method="POST";
+  form.action=API_URL;
+  form.target="iqe_frame";
+  form.style.display="none";
+  const values={action:"submit",token,sessionId,answers:JSON.stringify(answers)};
+  Object.entries(values).forEach(([k,v])=>{
+    const input=document.createElement("input");
+    input.name=k;input.value=v;form.appendChild(input);
+  });
+  let frame=document.getElementById("iqe_frame");
+  if(!frame){
+    frame=document.createElement("iframe");
+    frame.name="iqe_frame";frame.id="iqe_frame";frame.style.display="none";
+    document.body.appendChild(frame);
+  }
+  window.addEventListener("message",receiveResult,{once:true});
+  document.body.appendChild(form);
+  form.submit();
+  form.remove();
+}
+
+function receiveResult(event){
+  if(!event.data||event.data.type!=="IQE_RESULT")return;
+  const data=event.data.payload;
+  if(!data.ok){msg(data.error||"結果の取得に失敗しました。");return;}
+  showResult(data);
+}
+
+function showResult(data){
+  show("result");
+  document.getElementById("total").textContent=data.overall+" / 30";
+  document.getElementById("overallPercentile").textContent=
+    data.overallPercentile===null?"上位割合：データ蓄積中":"上位 "+data.overallPercentile+"%";
+  const area=document.getElementById("domainsResult");
+  area.innerHTML="";
+  data.domains.forEach(d=>{
+    const div=document.createElement("div");
+    div.className="result";
+    const p=d.percentile===null?"データ蓄積中":"上位 "+d.percentile+"%";
+    div.innerHTML=`<div class="domain"><strong>${d.name}</strong><strong>${d.score} / 5</strong></div><div>${p}</div>`;
+    area.appendChild(div);
+  });
+  document.getElementById("sample").textContent="参加者数："+data.sampleCount+"人";
+}
+</script>
+</body>
+</html>
